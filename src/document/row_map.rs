@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Rendered row ↔ source line, and a row's rendered chars ↔ source columns, answered from the
 //! [`RowOrigin`]s the renderer recorded.
 //!
@@ -656,7 +659,7 @@ fn char_at_cell(chars: &[char], cell: usize) -> usize {
 
 /// The leaf `line` (block-relative) belongs to inside `block`.
 /// `parsed_doc::set_table_widths_at` walks the same containers; a new one needs adding to both.
-fn leaf_at(block: &Block, line: u32) -> Option<&Block> {
+pub(crate) fn leaf_at(block: &Block, line: u32) -> Option<&Block> {
     match block {
         Block::BlockQuote { blocks, .. } | Block::FootnoteDefinition { blocks, .. } => {
             blocks.iter().find_map(|b| leaf_at(b, line))

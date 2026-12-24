@@ -1,3 +1,5 @@
+<!-- This file was modified as part of the edamame-typewriter release preparation. Licensed under the Apache License, Version 2.0 (see LICENSE). -->
+
 # Configuration
 
 Every setting edamame reads, what it defaults to, and where to change it.
@@ -74,6 +76,8 @@ Change both from the theme picker: `Ctrl-P` → "Switch theme". There is no defa
 | `show_line_numbers` | bool | `false` | overlay, palette |
 | `big_h1` | bool | `false` | overlay, palette |
 | `syntax_highlighting` | bool | `true` | overlay |
+| `typewriter_mode` | bool | `false` | overlay, palette |
+| `focus_mode` | enum | `"off"` | overlay, palette |
 | `max_width_enabled` | bool | `true` | overlay, palette |
 | `max_width_cols` | integer | `100` | overlay |
 
@@ -84,6 +88,12 @@ Change both from the theme picker: `Ctrl-P` → "Switch theme". There is no defa
 `big_h1` renders H1 titles as four-row block characters. It falls back to normal rendering when the title is wider than the viewport or contains non-ASCII characters.
 
 `syntax_highlighting` colors fenced code blocks. The language comes only from the opening fence — edamame never guesses — so a fence with no language, or one naming a language it doesn't ship, renders as plain code. Token colors are theme fields (`syntax_keyword`, `syntax_string`, and the rest), so a custom theme can restyle or flatten them; see [themes.md](themes.md).
+
+`typewriter_mode` is experimental. While editing, the cursor stays at the vertical middle of the viewport, using blank viewport padding at the start of a document so the first line is centered too. It keeps working at the end of the document and on visually wrapped lines, including CJK paragraphs. When you select text or place the cursor with the mouse, the viewport stays in place. The next keyboard movement or edit resumes centering, as it does after free scrolling. Press End to bring the last row into view, including when blank padding takes up part of the viewport. The padding is display-only.
+
+`focus_mode` dims text outside the cursor's current writing unit in Rendered and Raw editing modes. In Settings, choose **Focus mode** → **Off**, **Sentence**, or **Paragraph**. The command palette offers **Focus mode: Off**, **Focus mode: Current sentence**, and **Focus mode: Current paragraph**. The choice is saved in `[editor]` and works independently of typewriter mode. Preview and Diff review keep their normal appearance. Focus also pauses during selection, mouse dragging, search, substitution preview, yank highlighting, and open modals.
+
+Paragraph focus follows Markdown paragraphs, including source-wrapped lines and individual list-item paragraphs. Blank lines separate prose; a blank line by itself focuses the insertion point. Headings, code fences, tables, and other non-prose blocks are treated as complete units in both focus settings. Sentence focus recognizes `。！？.!?`, attaches common closing quotes/brackets and following whitespace to the preceding sentence, and avoids common decimal, initial, and abbreviation splits. This is a source-text heuristic: uncommon abbreviations, inline Markdown syntax, URLs, and ambiguous punctuation can produce imperfect boundaries. An exactly unmappable rendered row stays legible, and unusual non-LF line separators can temporarily suspend focus. The foreground fades about 80% toward its theme surface (leaving roughly 20% of the original color, intentionally low contrast); indexed themes snap the faded ink to the nearest indexed color, monochrome uses the terminal dim attribute, and highlighted surfaces keep their own background. Images and UI elements retain their usual rendering.
 
 `max_width_cols` caps the content column and centers it, which helps on very wide terminals. Values below **20** are clamped up. The status and hint rows always span the full width. No effect when the terminal is already narrower than the cap.
 

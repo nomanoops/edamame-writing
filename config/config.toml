@@ -1,3 +1,6 @@
+# This file was modified as part of the edamame-typewriter release preparation.
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 # edamame configuration
 #
 # Full reference: docs/configuration.md (or press Ctrl-P → "Docs: Configuration" in edamame).
@@ -28,6 +31,15 @@ appearance = "dark"
 # Reflow soft-wrapped prose into one paragraph, re-wrapped to the viewport,
 # inside list items, blockquotes and footnotes too.
 # reflow = true
+
+# Experimental typewriter mode: keep the editing cursor vertically centered,
+# including at document start/end and on wrapped CJK lines. Mouse scrolling
+# stays free until the next cursor or editing action.
+# typewriter_mode = false
+
+# Writing focus: dim text outside the current sentence or paragraph in editing modes.
+# Choices: "off", "sentence", "paragraph".
+# focus_mode = "off"
 
 # Up/Down move by visual (wrapped) rows, keeping the screen column.
 # visual_line_nav = true

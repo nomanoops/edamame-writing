@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 mod paint;
 mod raw_text;
 
@@ -41,16 +44,16 @@ pub struct RenderedViewState {
     /// Every visible `Block::ImageBlock`, captured at the end of the last render, for
     /// mouse hit-testing.
     pub image_snapshots: Vec<ImageLayoutSnapshot>,
-    /// Cache key for `image_snapshots`: `(scroll, area, parsed_version)`. A match reuses the
-    /// vector instead of repeating the O(lines × images) geometry scan.
-    pub image_snapshots_key: Option<(usize, Rect, u64)>,
+    /// Cache key for `image_snapshots`: `(scroll, top_padding, area, parsed_version)`. A match
+    /// reuses the vector instead of repeating the O(lines × images) geometry scan.
+    pub image_snapshots_key: Option<image_view::ImageSnapshotsKey>,
     /// Every visible Markdown link, captured at the end of the last render, for mouse
     /// hit-testing (plain click in Preview, Ctrl-click in Rendered/Raw).
     pub link_snapshots: Vec<LinkLayoutSnapshot>,
     /// Cache key for `link_snapshots`, as `image_snapshots_key`. The uncached build calls
     /// `visual_rows_for_line` for every visible line, which dominated idle CPU.
-    pub link_snapshots_key: Option<(usize, Rect, u64)>,
-    /// Cache key for `table_snapshots`: `(scroll, area, parsed_version, show_handles)`.
+    pub link_snapshots_key: Option<(usize, usize, Rect, u64)>,
+    /// Cache key for `table_snapshots`.
     pub table_snapshots_key: Option<(usize, Rect, u64, bool)>,
     /// Absolute `(x, y)` cell where the cursor indicator was painted this frame, or `None`
     /// when a raw-reveal / cell-overlay path composited the cursor itself. `EditorView`
@@ -88,6 +91,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
 
         let height = area.height as usize;
         let editor = self.state;
+        let focus = super::focus::Focus::new(editor);
         let cursor_offset = editor.cursor.offset;
         let cursor_byte = editor.buffer.rope().char_to_byte(cursor_offset);
 
@@ -145,6 +149,38 @@ impl<'a> StatefulWidget for RenderedView<'a> {
             };
 
         let raw_lines: Vec<&str> = raw_source_lines(&raw_block_source);
+        let raw_origin = focus.as_ref().and_then(|_| {
+            if use_cache {
+                editor
+                    .cursor_block_line_range
+                    .as_ref()
+                    .map(|r| (r.start, 0))
+            } else {
+                editor
+                    .parsed
+                    .source_map
+                    .original_range_for_block(cursor_block_idx)
+                    .map(|r| {
+                        let line = editor.parsed.byte_to_line(r.start);
+                        let col = editor.parsed.source()
+                            [editor.parsed.line_start_byte(line)..r.start]
+                            .chars()
+                            .count();
+                        (line, col)
+                    })
+            }
+        });
+        let focus_raw = |text: ratatui::text::Line<'static>, raw_line: usize| {
+            if let (Some(focus), Some((first, col))) = (&focus, raw_origin) {
+                let col = if raw_line == 0 { col } else { 0 };
+                if let std::borrow::Cow::Owned(styled) =
+                    focus.raw(&text, first + raw_line, col, self.theme)
+                {
+                    return styled;
+                }
+            }
+            text
+        };
 
         // `None` on a blank line, including one the block above's range absorbs, so a blank
         // after a quote doesn't take its wash.
@@ -328,7 +364,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
             (src_idx, raw_text, sel_cols)
         };
 
-        let mut vis_y: usize = 0;
+        let mut vis_y: usize = editor.typewriter_padding();
         while vis_y < height {
             if virtual_idx >= total_rendered {
                 break;
@@ -355,6 +391,15 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                 && stacked_range
                     .as_ref()
                     .is_some_and(|r| r.contains(&virtual_idx));
+            // A stacked reveal paints its source lines directly, so do not style the
+            // potentially very long rendered flow that will be replaced.
+            let focused_line = focus
+                .as_ref()
+                .filter(|_| !stacked_here)
+                .and_then(|f| f.rendered(editor, virtual_idx, self.theme));
+            let rendered_line = focused_line
+                .as_deref()
+                .or_else(|| editor.parsed.lines.get(virtual_idx));
             if stacked_here {
                 // A stacked row (a reflowed paragraph, any row over several lines) reveals as its
                 // raw source lines: the rendered form was one wrapped row, the raw form is `M`
@@ -378,7 +423,10 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                     let sel_cols = highlight_bytes.zip(block_start).and_then(|(sel, bs)| {
                         raw_line_sel_cols(&raw_block_source, bs, raw_idx, raw_text, sel)
                     });
-                    let styled = make_raw_line_over(raw_text, sel_cols, self.theme, reveal_base);
+                    let styled = focus_raw(
+                        make_raw_line_over(raw_text, sel_cols, self.theme, reveal_base),
+                        raw_idx,
+                    );
                     let cursor_override = (cursor_visible && raw_idx == cursor_raw_line)
                         .then_some((cursor_col, cursor_indicator_style));
                     let indent = revealed_indent(&editor.parsed, cursor_block_idx, raw_idx);
@@ -401,7 +449,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                 let sub = virtual_idx - cursor_block_lines.start;
                 let last_sub = cursor_block_own.saturating_sub(1);
                 if sub == last_sub {
-                    if let Some(line) = editor.parsed.lines.get(virtual_idx) {
+                    if let Some(line) = rendered_line {
                         rows_used = render_line_from_visual(
                             line,
                             row_indent,
@@ -602,7 +650,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                     .as_ref()
                     .expect("wrapped_sub_idx implies wrapped_cell");
                 let overlay = &w.subs[sub_idx];
-                if let Some(line) = editor.parsed.lines.get(virtual_idx) {
+                if let Some(line) = rendered_line {
                     rows_used = render_line_from_visual(
                         line,
                         row_indent,
@@ -698,7 +746,10 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                             sel,
                         )
                     });
-                    let styled = make_raw_line_over(raw_text, sel_cols, self.theme, reveal_base);
+                    let styled = focus_raw(
+                        make_raw_line_over(raw_text, sel_cols, self.theme, reveal_base),
+                        cursor_raw_line,
+                    );
                     let cursor_override =
                         cursor_visible.then_some((cursor_col, cursor_indicator_style));
                     let indent = revealed_indent(&editor.parsed, cursor_block_idx, cursor_raw_line);
@@ -717,7 +768,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                 // Rendered line plus a cursor indicator: the jitter-delay window before
                 // `reveal_raw` (drawing it now avoids a column jump when the reveal fires),
                 // or a row that never de-renders (a code body, frontmatter).
-                if let Some(line) = editor.parsed.lines.get(virtual_idx) {
+                if let Some(line) = rendered_line {
                     // Where a click on that char would have put the cursor, inverted: the row's
                     // origin says how its columns relate to the cursor's line.
                     let visual_col = if is_table {
@@ -753,7 +804,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
                     rows_used = 1;
                 }
             } else {
-                if let Some(line) = editor.parsed.lines.get(virtual_idx) {
+                if let Some(line) = rendered_line {
                     rows_used = render_line_from_visual(
                         line,
                         row_indent,
@@ -814,9 +865,15 @@ impl<'a> StatefulWidget for RenderedView<'a> {
 
         // Snapshots are captured for every visible table (mouse hit-testing on adjacent
         // tables), but handles paint only on the cursor's table.
+        let pad = self.state.typewriter_padding().min(height) as u16;
+        let table_area = Rect {
+            y: area.y + pad,
+            height: area.height - pad,
+            ..area
+        };
         table_view::build_snapshots_cached(
             self.state,
-            area,
+            table_area,
             self.show_table_buttons,
             &mut view_state.table_snapshots,
             &mut view_state.table_snapshots_key,
@@ -828,7 +885,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
         };
         table_view::paint_handles(
             &view_state.table_snapshots,
-            area,
+            table_area,
             buf,
             self.theme,
             cursor_table_start,
@@ -837,7 +894,7 @@ impl<'a> StatefulWidget for RenderedView<'a> {
             table_view::paint_drop_indicator(
                 &view_state.table_snapshots,
                 &indicator,
-                area,
+                table_area,
                 buf,
                 self.theme,
             );
@@ -875,4 +932,118 @@ fn cursor_table_block_start(
         .iter()
         .find(|s| cursor_byte >= s.table_byte_start && cursor_byte < s.table_byte_end)
         .map(|s| s.table_byte_start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Theme;
+    use crate::document::Buffer;
+    use crate::editor::EditorState;
+    use crate::editor::Mode;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn theme() -> &'static Theme {
+        Box::leak(Box::new(Theme::default()))
+    }
+
+    fn rendered_text(buf: &ratatui::buffer::Buffer, y: u16, width: u16) -> String {
+        (0..width)
+            .map(|x| {
+                buf.cell((x, y))
+                    .map_or(' ', |c| c.symbol().chars().next().unwrap_or(' '))
+            })
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn typewriter_centers_cursor_in_wrapped_chinese_paragraph() {
+        let line = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥";
+        let src = format!("{line}\n");
+        let theme = theme();
+        let mut state = EditorState::new(Buffer::from_str(&src), theme);
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.cursor.offset = 22;
+        state.update_cursor_block();
+        state.recenter_cursor(10, 20);
+        assert_eq!(state.cursor_screen_row(20), 5);
+        assert_eq!(state.buffer.contents(), src);
+
+        let backend = TestBackend::new(20, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut view_state = RenderedViewState::default();
+        terminal
+            .draw(|frame| {
+                let view = RenderedView {
+                    cursor_style: theme.status_mode_rendered,
+                    visual_kind: None,
+                    drop_indicator: None,
+                    show_table_buttons: false,
+                    state: &state,
+                    theme,
+                };
+                frame.render_stateful_widget(view, frame.area(), &mut view_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(
+            rendered_text(&buf, 5, 20).replace(' ', ""),
+            "子丑寅卯辰巳午未申酉",
+            "the cursor's wrapped Chinese row must sit at the vertical middle"
+        );
+    }
+
+    #[test]
+    fn typewriter_centers_cursor_in_reflowed_chinese_paragraph() {
+        let src = "第一行中文内容测试中文\n第二行中文内容测试中文\n";
+        let theme = theme();
+        let mut state = EditorState::new(Buffer::from_str(src), theme);
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(12);
+        state.sync_reflow_for_mode();
+        let second = src.find("第二").unwrap();
+        state.cursor.offset = state.buffer.rope().byte_to_char(second + 6);
+        state.update_cursor_block();
+        state.recenter_cursor(10, 12);
+        assert_eq!(state.cursor_screen_row(12), 5);
+        assert_eq!(state.buffer.contents(), src);
+    }
+
+    #[test]
+    fn typewriter_renders_top_padding_to_center_first_line() {
+        let theme = theme();
+        let mut state = EditorState::new(Buffer::from_str("hello\n"), theme);
+        state.mode = Mode::Rendered;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.recenter_cursor(10, 20);
+
+        let backend = TestBackend::new(20, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut view_state = RenderedViewState::default();
+        terminal
+            .draw(|frame| {
+                let view = RenderedView {
+                    cursor_style: theme.status_mode_rendered,
+                    visual_kind: None,
+                    drop_indicator: None,
+                    show_table_buttons: false,
+                    state: &state,
+                    theme,
+                };
+                frame.render_stateful_widget(view, frame.area(), &mut view_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert_eq!(rendered_text(&buf, 5, 20), "hello");
+        for y in 0..5u16 {
+            assert_eq!(rendered_text(&buf, y, 20), "", "row {y} must stay blank");
+        }
+    }
 }

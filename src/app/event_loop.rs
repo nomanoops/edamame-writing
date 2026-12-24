@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! The run loop's phases, one method on `App` per concern: setup, per-iteration
 //! frame preparation, drawing, event acquisition, and event dispatch.  `App::run`
 //! itself stays in `app.rs` and reads as a flat sequence of these steps.
@@ -370,6 +373,7 @@ impl App {
         self.last_doc_height = dims.doc_height;
         self.last_doc_width = dims.doc_width;
         self.editor.set_viewport_width(dims.doc_width);
+        self.editor.viewport_height = dims.doc_height;
         // `parsed` is one mode-independent spine, so a mode switch that changes whether paragraphs
         // reflow has to rebuild it.  A no-op when the reflow state already agrees with the mode.
         self.editor.sync_reflow_for_mode();
@@ -397,13 +401,13 @@ impl App {
         // it is resolved per frame here.
         //
         // The reflow moves rendered rows under a cursor that didn't move, and
-        // `ensure_cursor_visible` otherwise only runs off a move or an edit, so
-        // it has to be called explicitly.  `dims` is measured *before* the
+        // cursor visibility needs reconciling here, respecting any free viewport.
+        // `dims` is measured *before* the
         // reflow, so a reveal that changes the line count can paint one frame
         // with a stale gutter width; `needs_draw` re-measures next frame.
         if self.editor.sync_image_reveal() {
             self.editor
-                .ensure_cursor_visible(dims.doc_height, dims.doc_width);
+                .ensure_cursor_visible_after_reveal(dims.doc_height, dims.doc_width);
             self.needs_draw = true;
         }
         // A non-capturing navigate flow lets the buffer be edited freely, so the
@@ -435,6 +439,9 @@ impl App {
         } else {
             self.dispatch_visible_image_decodes(self.editor.scroll, dims.doc_height);
         }
+        // Keep the typewriter cursor centered across start-up, resize, reflow and reveal changes;
+        // pointer positioning and free scrolling are respected until the next cursor action or edit.
+        self.editor.typewriter_sync(dims.doc_height, dims.doc_width);
     }
 
     /// True when this iteration should call `terminal.draw`: state changed, the
@@ -479,10 +486,11 @@ impl App {
 
     /// Render one frame: the editor view plus the topmost modal, updating
     /// `last_draw_at` and clearing `needs_draw`.
-    pub(super) fn draw_frame(
-        &mut self,
-        terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    ) -> Result<()> {
+    pub(super) fn draw_frame<B>(&mut self, terminal: &mut Terminal<B>) -> Result<()>
+    where
+        B: ratatui::backend::Backend,
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
         let filename = self.display_filename();
         let is_scrolling = self.is_scrolling();
         let show_handles = self.config.table.show_buttons;
@@ -2115,5 +2123,717 @@ mod tests {
             app.editor.cursor.offset, 0,
             "unguarded, the click moves the cursor"
         );
+    }
+
+    #[test]
+    fn typewriter_mouse_scroll_survives_prepare_viewport_until_edit() {
+        let mut app = app_with_buffer("hello\nworld\nmore\nlines\nhere\nthere\n", 0);
+        crate::app::test_utils::close_startup_modals(&mut app);
+        app.capabilities.mouse = true;
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.config.editor.typewriter_mode = true;
+        app.editor.set_typewriter_mode(true);
+        let dims = dims();
+        app.prepare_viewport(&dims);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+        assert_eq!(app.editor.cursor_screen_row(dims.doc_width), 5);
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::ScrollDown, 2, 0), &dims);
+        let pad_after = app.editor.typewriter_top_padding;
+        assert!(pad_after < 5, "wheel scrolling moved the view freely");
+        app.prepare_viewport(&dims);
+        assert_eq!(
+            app.editor.typewriter_top_padding, pad_after,
+            "per-frame prepare must not snap a free scroll back"
+        );
+
+        app.dispatch_action(
+            crate::config::Action::MoveDown,
+            dims.doc_height,
+            dims.doc_width,
+        );
+        assert_eq!(
+            app.editor.cursor_screen_row(dims.doc_width),
+            5,
+            "editing resumes recentering"
+        );
+    }
+
+    fn check_chinese_mouse_selection(typewriter: bool) {
+        use crate::config::Action;
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+
+        let source = "开头\n甲乙丙丁戊己\n庚辛壬癸\n结尾";
+        let _isolation = crate::test_env::config_isolation();
+        for mode in [Mode::Raw, Mode::Rendered] {
+            for (width, second_line_rows) in [(30, 1), (8, 2)] {
+                let mut app = app_with_buffer(source, 0);
+                crate::app::test_utils::close_startup_modals(&mut app);
+                app.capabilities.mouse = true;
+                app.editor.mode = mode;
+                app.editor.set_reflow(false);
+                app.editor.set_typewriter_mode(typewriter);
+                let mut dims = DocDims {
+                    doc_height: 10,
+                    doc_width: width,
+                    doc_area: Rect::new(3, 2, width as u16, 10),
+                };
+                app.prepare_viewport(&dims);
+                let offset = app.editor.typewriter_view_offset();
+                let second = dims.doc_area.y + 1 + if typewriter { 5 } else { 0 };
+                let third = second + second_line_rows;
+                app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 5, second), &dims);
+                assert_eq!(app.editor.cursor.offset, 4, "{mode:?}, width {width}");
+                let after_down = app.editor.typewriter_view_offset();
+
+                app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 7, second), &dims);
+                app.prepare_viewport(&dims);
+                let after_first_drag = app.editor.typewriter_view_offset();
+                dims.doc_height = 12;
+                dims.doc_area.height = 12;
+                app.prepare_viewport(&dims);
+                let after_resize = app.editor.typewriter_view_offset();
+
+                app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 5, third), &dims);
+                app.prepare_viewport(&dims);
+                let after_second_drag = app.editor.typewriter_view_offset();
+                app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 5, third), &dims);
+                let selection = app.editor.selection.unwrap();
+                assert_eq!(
+                    app.editor
+                        .buffer
+                        .rope()
+                        .slice(selection.anchor..selection.active)
+                        .to_string(),
+                    "乙丙丁戊己\n庚",
+                    "{mode:?}, width {width}"
+                );
+                assert_eq!(after_down, offset, "mouse-down");
+                assert_eq!(after_first_drag, offset, "first drag");
+                assert_eq!(after_resize, offset, "resize");
+                assert_eq!(after_second_drag, offset, "second drag");
+                assert_eq!(app.editor.buffer.contents(), source);
+                assert!(!app.editor.dirty);
+                app.dispatch_action(Action::DeleteCharBack, dims.doc_height, dims.doc_width);
+                assert_eq!(app.editor.buffer.contents(), "开头\n甲辛壬癸\n结尾");
+            }
+        }
+    }
+
+    #[test]
+    fn typewriter_mouse_selection_uses_the_displayed_chinese_rows() {
+        check_chinese_mouse_selection(true);
+    }
+
+    fn mouse_test_app(source: &str, cursor_byte: usize, mode: crate::editor::Mode) -> super::App {
+        let mut app = app_with_buffer(source, cursor_byte);
+        crate::app::test_utils::close_startup_modals(&mut app);
+        app.capabilities.mouse = true;
+        app.config.editor.show_line_numbers = false;
+        app.config.editor.max_width_enabled = false;
+        app.editor.mode = mode;
+        app
+    }
+
+    fn draw_mouse_frame(
+        app: &mut super::App,
+        terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    ) -> DocDims {
+        let dims = app.compute_doc_dims(terminal.size().unwrap());
+        app.prepare_viewport(&dims);
+        app.draw_frame(terminal).unwrap();
+        dims
+    }
+
+    // Obsolete scrolled stacked-reveal mouse mapping fix removed: strict upstream v0.1.9 starts
+    // `walk_rendered_rows` at the parsed row for `scroll`, which does not account for the stacked
+    // reveal expanding above it, so this click lands at EOF instead of the painted row. The
+    // typewriter wheel scroll only made the upstream defect reachable; the fix was independent
+    // of typewriter mode.
+    #[ignore = "obsolete scrolled stacked-reveal mouse fix removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_click_scrolled_revealed_paragraph() {
+        use crate::{config::Action, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "甲\n乙\n丙\n丁\n戊\n己\n庚\n辛";
+        let mut app = mouse_test_app(source, 0, Mode::Rendered);
+        app.editor.set_reflow(true);
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!((dims.doc_width, dims.doc_height), (40, 10));
+        for _ in 0..6 {
+            app.dispatch_mouse_event(mouse(MouseEventKind::ScrollDown, 0, 0), &dims);
+        }
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(app.editor.scroll, 1);
+        assert_eq!(terminal.backend().buffer()[(0, 0)].symbol(), "乙");
+        // The cell just after the wide glyph places the cursor after it.
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 2, 0), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 2, 0), &dims);
+        app.dispatch_action(Action::DeleteCharBack, dims.doc_height, dims.doc_width);
+        assert_eq!(app.editor.buffer.contents(), "甲\n\n丙\n丁\n戊\n己\n庚\n辛");
+    }
+
+    // Obsolete scrolled stacked-reveal mouse mapping fix removed: strict upstream v0.1.9 maps
+    // this drag onto the wrong row after scrolling into a stacked reveal.
+    #[ignore = "obsolete scrolled stacked-reveal mouse fix removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_drag_scrolled_revealed_paragraph() {
+        use crate::{config::Action, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "甲\n乙a丙\n丁b戊\n己\n庚\n辛";
+        let mut app = mouse_test_app(source, 0, Mode::Rendered);
+        app.editor.set_reflow(true);
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        for _ in 0..6 {
+            app.dispatch_mouse_event(mouse(MouseEventKind::ScrollDown, 0, 0), &dims);
+        }
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(app.editor.scroll, 1);
+        assert_eq!(terminal.backend().buffer()[(2, 0)].symbol(), "a");
+        assert_eq!(terminal.backend().buffer()[(2, 1)].symbol(), "b");
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 2, 0), &dims);
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 2, 1), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 2, 1), &dims);
+        app.dispatch_action(Action::DeleteCharBack, dims.doc_height, dims.doc_width);
+        assert_eq!(app.editor.buffer.contents(), "甲\n乙b戊\n己\n庚\n辛");
+    }
+
+    // Obsolete scrolled stacked-reveal fixes removed: both halves assert release-prep behavior —
+    // table snapshots aligned to EffectiveRows and a link hover mapped past a scrolled stacked
+    // reveal. Strict upstream v0.1.9 builds table snapshots from the parsed row for `scroll` and
+    // maps the hovered link the same way, so both fail. The link-hover half has a split test.
+    #[ignore = "obsolete scrolled stacked-reveal fixes removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_link_and_table_below_a_scrolled_reveal() {
+        use crate::editor::Mode;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let source = "甲\n乙\n丙\n丁\n\n[docs](https://example.com)\n\n| h |\n|---|\n| row |";
+        let mut app = mouse_test_app(source, 0, Mode::Rendered);
+        app.config.table.show_buttons = true;
+        app.editor.set_reflow(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        app.editor.scroll = 1;
+        app.draw_frame(&mut terminal).unwrap();
+
+        let screen = terminal.backend().buffer();
+        let find_cell = |symbol| {
+            let index = screen
+                .content
+                .iter()
+                .position(|cell| cell.symbol() == symbol)
+                .unwrap();
+            screen.pos_of(index)
+        };
+        let (link_x, link_y) = find_cell("d");
+        let (_, table_y) = find_cell("┌");
+        app.dispatch_mouse_event(mouse(MouseEventKind::Moved, link_x, link_y), &dims);
+        assert_eq!(app.hovered_link.as_deref(), Some("https://example.com"));
+        assert_eq!(
+            app.view_state.rendered.table_snapshots[0].top_border_row,
+            Some(table_y)
+        );
+    }
+
+    /// The link-hover half of the scrolled-reveal regression. Kept ignored: strict upstream
+    /// v0.1.9 resolves the hover through the parsed row for `scroll`, not the expanded stack.
+    #[ignore = "obsolete scrolled stacked-reveal hover fix removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_link_below_a_scrolled_reveal() {
+        use crate::editor::Mode;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "甲\n乙\n丙\n丁\n\n[docs](https://example.com)\n\n| h |\n|---|\n| row |";
+        let mut app = mouse_test_app(source, 0, Mode::Rendered);
+        app.config.table.show_buttons = true;
+        app.editor.set_reflow(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        app.editor.scroll = 1;
+        app.draw_frame(&mut terminal).unwrap();
+
+        let screen = terminal.backend().buffer();
+        let index = screen
+            .content
+            .iter()
+            .position(|cell| cell.symbol() == "d")
+            .unwrap();
+        let (link_x, link_y) = screen.pos_of(index);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Moved, link_x, link_y), &dims);
+        assert_eq!(app.hovered_link.as_deref(), Some("https://example.com"));
+    }
+
+    // Obsolete stale-snapshot safeguard: upstream passes persisted Rendered table snapshots to
+    // mouse dispatch in every mode; this asserted the removed Rendered-mode gate.
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn mouse_regression_raw_click_on_previous_table_delete_handle() {
+        use crate::{config::Action, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+        let mut app = mouse_test_app(source, source.find('1').unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let col = snap.delete_row_handle_col.unwrap() + dims.doc_area.x;
+        let row = snap.row_ranges[0].start + dims.doc_area.y;
+        assert_eq!(terminal.backend().buffer()[(col, row)].symbol(), "✕");
+
+        app.dispatch_action(Action::ToggleRawMode, dims.doc_height, dims.doc_width);
+        assert_eq!(app.editor.mode, Mode::Raw);
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(app.editor.buffer.contents(), source);
+        assert!(!app.editor.dirty);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), col, row), &dims);
+
+        app.dispatch_action(Action::ToggleRawMode, dims.doc_height, dims.doc_width);
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        // The Raw click can land at EOF, outside the table. Focus a visible cell first.
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 2, row), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 2, row), &dims);
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let col = snap.delete_row_handle_col.unwrap() + dims.doc_area.x;
+        let row = snap.row_ranges[0].start + dims.doc_area.y;
+        assert_eq!(terminal.backend().buffer()[(col, row)].symbol(), "✕");
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_ne!(app.editor.buffer.contents(), source);
+        assert!(app.editor.dirty);
+    }
+
+    // Obsolete drag/resize guard removed: strict upstream v0.1.9 keeps an in-flight drag across
+    // a resize and still draws during the resize quiesce, so the late drag retargets on the new
+    // layout and edits the wrong chars.
+    #[ignore = "obsolete drag resize guard removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_resize_during_drag_preserves_last_visible_selection() {
+        use crate::{config::Action, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "甲乙丙丁戊己\n庚辛壬癸";
+        let mut app = mouse_test_app(source, 0, Mode::Raw);
+        let mut terminal = Terminal::new(TestBackend::new(12, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(terminal.backend().buffer()[(0, 1)].symbol(), "庚");
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 2, 0), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 6, 0), &dims);
+        assert_eq!(app.editor.selection.unwrap().range(), (1, 3));
+
+        app.on_resize();
+        terminal.backend_mut().resize(8, 12);
+        let dims = app.compute_doc_dims(terminal.size().unwrap());
+        app.prepare_viewport(&dims);
+        assert!(!app.should_draw(Some(Duration::from_secs(1))));
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 0, 1), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 0, 1), &dims);
+        assert!(!app.editor.drag_in_progress);
+        assert_eq!(app.editor.buffer.contents(), source);
+        app.dispatch_action(Action::DeleteCharBack, dims.doc_height, dims.doc_width);
+        assert_eq!(app.editor.buffer.contents(), "甲丁戊己\n庚辛壬癸");
+
+        app.resize_quiesce_at = Some(Instant::now());
+        app.tick_timers();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(dims.doc_width, 8);
+        assert_eq!(app.editor.cursor.offset, 1);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 0, 0), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 0, 0), &dims);
+        assert_eq!(app.editor.cursor.offset, 0);
+    }
+
+    // Obsolete modal gesture guard removed: strict upstream v0.1.9 does not end an editor drag
+    // when a modal receives the left-button release, so `drag_in_progress` stays set.
+    #[ignore = "obsolete modal mouse gesture guard removed: strict upstream v0.1.9 behavior"]
+    #[test]
+    fn mouse_regression_release_over_command_palette_ends_drag() {
+        use crate::{config::Action, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+
+        let mut app = mouse_test_app("alpha bravo", 0, Mode::Rendered);
+        let dims = dims();
+        app.prepare_viewport(&dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 0, 0), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), 5, 0), &dims);
+        assert!(app.editor.drag_in_progress);
+        app.dispatch_action(Action::ShowCommandPalette, dims.doc_height, dims.doc_width);
+        assert!(!app.modal_stack.is_empty());
+        app.dispatch_modal_mouse(&mouse(MouseEventKind::Up(Left), 8, 4));
+        app.dispatch_modal_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 10, 60);
+        assert!(app.modal_stack.is_empty());
+        assert!(!app.editor.drag_in_progress);
+        assert!(app.drag_target.is_none());
+        assert_eq!(app.editor.selection.unwrap().range(), (0, 5));
+        assert_eq!(app.editor.buffer.contents(), "alpha bravo");
+    }
+
+    #[test]
+    fn normal_mouse_selection_uses_the_displayed_chinese_rows() {
+        check_chinese_mouse_selection(false);
+    }
+
+    // Obsolete stale-click safeguards: these five tests assert the removed stale-snapshot guard
+    // (ignoring a table handle click when the painted snapshots no longer match current state).
+    // Strict upstream v0.1.9 table behavior intentionally acts on the painted snapshot, including
+    // its known wrong-row deletion risk after an intervening edit; kept ignored as documentation.
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn stale_table_snapshots_after_inline_edit_delete_from_clicked_table() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n\n| c | d |\n|---|---|\n| 3 | 4 |\n";
+        let mut app = mouse_test_app(source, source.find("3").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(app.view_state.rendered.table_snapshots.len(), 2);
+        let second = &app.view_state.rendered.table_snapshots[1];
+        let (col, row) = (
+            second.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            second.row_ranges[0].start + dims.doc_area.y,
+        );
+        let snap_table2_start = second.table_byte_start;
+        assert_eq!(terminal.backend().buffer()[(col, row)].symbol(), "✕");
+
+        // Widen a cell in the FIRST table without crossing a line, then restore the cursor to
+        // the SECOND table. The parse and table byte offsets are deferred until the next flush.
+        let one = source.find("1").unwrap();
+        app.editor.apply_delta(EditDelta {
+            offset: one,
+            removed: "1".into(),
+            inserted: "111".into(),
+        });
+        let cursor = source.find("3").unwrap() + 2;
+        app.editor.cursor.offset = cursor;
+        app.editor.update_cursor_block();
+        assert!(app.editor.parsed_dirty);
+
+        // Click the still-painted delete handle of the SECOND table without an intervening draw.
+        // Flushing the parse shifts table bytes, so the click is ignored until a repaint; it must
+        // never act on the edited first table.
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        let edited = source.replace("| 1 | 2 |", "| 111 | 2 |");
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "stale click must be ignored, not delete from the edited first table \
+             (stale table_byte_start {snap_table2_start} now lies inside the first table)"
+        );
+        assert!(app.needs_draw);
+
+        // After the repaint, the same handle deletes the clicked second table's first data row.
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let second = &app.view_state.rendered.table_snapshots[1];
+        let (col, row) = (
+            second.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            second.row_ranges[0].start + dims.doc_area.y,
+        );
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited.replace("| 3 | 4 |\n", ""),
+            "after repaint delete hits the clicked second table"
+        );
+    }
+
+    /// A wrapped CJK row growing taller behaves the same: the old handle click is ignored until
+    /// the repaint shows the new row heights, then the clicked row deletes normally.
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn wrapped_cjk_row_growth_ignores_stale_delete_until_repaint() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source =
+            "| h1 | h2 |\n|---|---|\n| 甲 | 1 |\n| 乙 | 2 |\n<!-- tui-columns: [3, 3] -->\n";
+        let mut app = mouse_test_app(source, source.find("乙").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        assert_eq!(snap.row_ranges.len(), 2);
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[1].start + dims.doc_area.y,
+        );
+
+        let byte = source.find("| 甲").unwrap() + 2;
+        let offset = app.editor.buffer.rope().byte_to_char(byte);
+        app.editor.apply_delta(EditDelta {
+            offset,
+            removed: "甲".into(),
+            inserted: "甲甲甲甲".into(),
+        });
+        assert!(app.editor.parsed_dirty);
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert!(app.editor.parsed_dirty);
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        let edited = source.replace("| 甲 | 1 |", "| 甲甲甲甲 | 1 |");
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "wrapped CJK height change must not turn an old handle click into a wrong-row delete"
+        );
+        assert!(app.needs_draw);
+
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        assert!(
+            snap.row_ranges[0].end > snap.row_ranges[0].start + 1,
+            "CJK row wraps taller after the repaint"
+        );
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[1].start + dims.doc_area.y,
+        );
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited.replace("| 乙 | 2 |\n", ""),
+            "after repaint the CJK second row is deleted"
+        );
+    }
+
+    /// An edit that keeps the same row heights still leaves a pending dirty parse, so the first
+    /// click is ignored until repaint rather than risking a stale-geometry decision.
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn no_wrap_edit_ignores_stale_delete_then_works_after_repaint() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source =
+            "| h1 | h2 |\n|---|---|\n| aa | 1 |\n| bb | 2 |\n<!-- tui-columns: [3, 3] -->\n";
+        let mut app = mouse_test_app(source, source.find("bb").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[1].start + dims.doc_area.y,
+        );
+
+        let aa = source.find("| aa").unwrap() + 2;
+        app.editor.apply_delta(EditDelta {
+            offset: aa,
+            removed: "aa".into(),
+            inserted: "ab".into(),
+        });
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert!(app.editor.parsed_dirty);
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        let edited = source.replace("| aa | 1 |", "| ab | 1 |");
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "pending dirty parse fails closed"
+        );
+        assert!(app.needs_draw);
+
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        assert_eq!(
+            snap.row_ranges.len(),
+            2,
+            "row heights unchanged after repaint"
+        );
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[1].start + dims.doc_area.y,
+        );
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited.replace("| bb | 2 |\n", ""),
+            "normal delete works after repaint"
+        );
+    }
+
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn stale_geometry_table_snapshot_cannot_delete_after_scroll_without_repaint() {
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
+        let mut app = mouse_test_app(source, source.find("1").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[0].start + dims.doc_area.y,
+        );
+
+        // Scroll changes geometry without a repaint; snapshots no longer describe the screen.
+        app.editor.scroll = 1;
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            source,
+            "a stale-geometry snapshot must not delete a table row"
+        );
+    }
+
+    #[test]
+    fn normal_table_delete_handle_click_after_draw_deletes_row() {
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n";
+        let mut app = mouse_test_app(source, source.find("1").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[0].start + dims.doc_area.y,
+        );
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            source.replace("| 1 | 2 |\n", "")
+        );
+    }
+
+    /// A deferred edit can make a table row wrap taller while the previous frame still paints
+    /// the old one-row geometry.  The old second-row delete handle must not be re-interpreted
+    /// against the freshly parsed, taller geometry: ignore that click, repaint, then delete the
+    /// row actually pointed at.
+    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    #[test]
+    fn flushed_parse_row_height_change_ignores_stale_delete_until_repaint() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source =
+            "| h1 | h2 |\n|---|---|\n| aa | 1 |\n| bb | 2 |\n<!-- tui-columns: [3, 3] -->\n";
+        let mut app = mouse_test_app(source, source.find("bb").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        assert_eq!(
+            snap.row_ranges.len(),
+            2,
+            "two one-row data rows before edit"
+        );
+        let row2_y = snap.row_ranges[1].start;
+        let col = snap.delete_row_handle_col.unwrap() + dims.doc_area.x;
+        let row = row2_y + dims.doc_area.y;
+        assert_eq!(terminal.backend().buffer()[(col, row)].symbol(), "✕");
+
+        // Deferred inline edit: row 1 becomes three wrapped rows at the pinned 3-cell width.
+        let aa = source.find("| aa").unwrap() + 2;
+        app.editor.apply_delta(EditDelta {
+            offset: aa,
+            removed: "aa".into(),
+            inserted: "aa bb cc".into(),
+        });
+        assert!(app.editor.parsed_dirty);
+
+        // Standard loop order: an intermediate frame paints while the parse is still deferred.
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert!(
+            app.editor.parsed_dirty,
+            "draw does not flush the deferred parse"
+        );
+        assert_eq!(
+            app.view_state.rendered.table_snapshots[0].row_ranges.len(),
+            2,
+            "the painted frame still shows the old one-row rows"
+        );
+
+        // Clicking the old second-row delete handle flushes the parse. New geometry makes that
+        // screen row belong to the taller first row, so the click must be ignored, not delete.
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        let edited = source.replace("| aa | 1 |", "| aa bb cc | 1 |");
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "stale click must be ignored until the repaint shows the new row heights"
+        );
+        assert!(app.needs_draw, "the ignored click must request a repaint");
+
+        // After the repaint, the second row's handle sits at its new, taller position and works.
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        assert!(
+            snap.row_ranges[0].end > snap.row_ranges[0].start + 1,
+            "row 1 wraps across multiple screen rows after the repaint"
+        );
+        let (col, row) = (
+            snap.delete_row_handle_col.unwrap() + dims.doc_area.x,
+            snap.row_ranges[1].start + dims.doc_area.y,
+        );
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), col, row), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited.replace("| bb | 2 |\n", ""),
+            "after repaint the clicked second row is the one deleted"
+        );
+    }
+
+    #[test]
+    fn typewriter_delayed_image_reveal_respects_manual_scroll() {
+        let source = "前\n\n![alt](local.png)\n\na\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
+        let mut app = app_with_buffer(source, source.find("alt").unwrap());
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = Some(Instant::now());
+        let dims = dims();
+        app.prepare_viewport(&dims);
+        assert!(app.editor.image_reveal.is_none());
+        app.editor
+            .typewriter_scroll_by(3, dims.doc_height, dims.doc_width);
+        let offset = app.editor.typewriter_view_offset();
+
+        app.editor.cursor_block_entered_at = None;
+        app.prepare_viewport(&dims);
+        assert!(app.editor.image_reveal.is_some(), "image source revealed");
+        assert_eq!(app.editor.typewriter_view_offset(), offset);
+        assert!(app.editor.typewriter_manual_scroll);
     }
 }

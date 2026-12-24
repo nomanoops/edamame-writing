@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Action routing.
 //!
 //! [`App::handle_app_action`] intercepts App-level actions before the generic `edit_ops::apply`
@@ -153,6 +156,9 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
             | ShowAbout
             | CheckForUpdates
             | OpenSettings
+            | FocusOff
+            | FocusSentence
+            | FocusParagraph
             | OpenWelcome
             | OpenKeybinds
             | SwitchTheme
@@ -186,7 +192,8 @@ pub(super) fn action_caps(action: &Action) -> ActionCaps {
         | ToggleDetails | ToggleAllDetails
         | EnterEditMode | ExitToPreview | ToggleRawMode | ToggleTableButtons | ToggleBigH1
         | ToggleLineNumbers | ToggleBlinkCursor | ToggleAutosave | ToggleVisualLineNav
-        | ToggleVimMode | ToggleLimitWidth | ToggleDiffOnChange
+        | ToggleVimMode | ToggleLimitWidth | ToggleDiffOnChange | ToggleTypewriter
+        | FocusOff | FocusSentence | FocusParagraph
         // The two bespoke command vocabularies, which each gate names explicitly: "is a diff
         // command" is a fact about one context, not a capability.
         | OpenSearch | SearchNext | SearchPrev | SearchExit | DiffNext | DiffPrev
@@ -565,6 +572,41 @@ impl App {
                     settings_overlay::LABEL_DIFF_ON_CHANGE,
                     self.config.editor.diff_on_change,
                 );
+                true
+            }
+            Action::ToggleTypewriter => {
+                self.config.editor.typewriter_mode = !self.config.editor.typewriter_mode;
+                self.editor
+                    .set_typewriter_mode(self.config.editor.typewriter_mode);
+                self.editor.recenter_cursor(doc_height, doc_width);
+                self.toggle_persisted_setting(
+                    settings_overlay::LABEL_TYPEWRITER_MODE,
+                    self.config.editor.typewriter_mode,
+                );
+                true
+            }
+            Action::FocusOff | Action::FocusSentence | Action::FocusParagraph => {
+                use crate::config::sections::FocusMode;
+                let mode = match action {
+                    Action::FocusSentence => FocusMode::Sentence,
+                    Action::FocusParagraph => FocusMode::Paragraph,
+                    _ => FocusMode::Off,
+                };
+                self.config.editor.focus_mode = mode;
+                let saved = self.config.save();
+                modal::settings::apply_live_update(settings_overlay::LABEL_FOCUS_MODE, self);
+                match saved {
+                    Ok(()) => self.flash(
+                        format!(
+                            "Focus mode: {}{}",
+                            mode.label(),
+                            crate::config::unpersisted_suffix()
+                        ),
+                        MessageKind::Info,
+                    ),
+                    Err(e) => self.notify(format!("Config save failed: {e}"), ModalKind::Error),
+                }
+                self.needs_draw = true;
                 true
             }
             Action::InsertTable => {
@@ -1011,6 +1053,34 @@ impl App {
         doc_height: usize,
         doc_width: usize,
     ) -> bool {
+        // In an editing flow, keyboard scrolling must consume/restore typewriter padding and mark
+        // the viewport as freely scrolled, or the per-frame centering snaps it back.
+        if self.editor.typewriter_active() {
+            let handled = match action {
+                Action::ScrollUp => self.editor.typewriter_scroll_by(-1, doc_height, doc_width),
+                Action::ScrollDown => self.editor.typewriter_scroll_by(1, doc_height, doc_width),
+                Action::ScrollPageUp => self.editor.typewriter_scroll_by(
+                    -(doc_height.max(1) as isize),
+                    doc_height,
+                    doc_width,
+                ),
+                Action::ScrollPageDown => self.editor.typewriter_scroll_by(
+                    doc_height.max(1) as isize,
+                    doc_height,
+                    doc_width,
+                ),
+                Action::ScrollToTop => self.editor.typewriter_scroll_to_min(doc_height, doc_width),
+                Action::ScrollToBottom => self
+                    .editor
+                    .typewriter_scroll_to_bottom(doc_height, doc_width),
+                _ => return false,
+            };
+            if handled {
+                self.mark_scrolling();
+                self.needs_draw = true;
+            }
+            return handled;
+        }
         match action {
             Action::ScrollUp => {
                 if self.editor.scroll > 0 {
@@ -1697,6 +1767,7 @@ impl App {
             Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));
         self.theme = new_theme;
         self.editor.set_theme(new_theme);
+        self.sync_terminal_theme();
         self.needs_draw = true;
         if let Some(modal) = modal::ConfigWarningModal::from_warnings(&warnings) {
             self.modal_stack.push(Box::new(modal));
@@ -2491,5 +2562,50 @@ mod tests {
             Action::ToggleCheckbox,
             "outside every section"
         );
+    }
+
+    #[test]
+    fn toggle_typewriter_action_enables_and_centers_the_cursor() {
+        let _iso = crate::test_env::config_isolation();
+        let mut app = app_with_buffer("hello\n", 0);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.dispatch_action(Action::ToggleTypewriter, 10, 20);
+        assert!(app.config.editor.typewriter_mode);
+        assert!(app.editor.typewriter_mode);
+        assert_eq!(app.editor.cursor_screen_row(20), 5);
+        assert_eq!(app.editor.buffer.contents(), "hello\n");
+    }
+    #[test]
+    fn focus_palette_actions_update_preference_without_moving_typewriter_cursor() {
+        use crate::config::sections::FocusMode;
+        let _iso = crate::test_env::config_isolation();
+        let mut app = app_with_buffer("甲句。乙句。\n", 2);
+        app.dispatch_action(Action::ToggleTypewriter, 10, 20);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.recenter_cursor(10, 20);
+        let before = (
+            app.editor.scroll,
+            app.editor.typewriter_padding(),
+            app.editor.cursor.offset,
+        );
+        for (action, mode) in [
+            (Action::FocusSentence, FocusMode::Sentence),
+            (Action::FocusParagraph, FocusMode::Paragraph),
+            (Action::FocusOff, FocusMode::Off),
+        ] {
+            app.dispatch_action(action, 10, 20);
+            assert_eq!(app.config.editor.focus_mode, mode);
+            assert_eq!(app.editor.focus_mode, mode);
+            assert_eq!(
+                before,
+                (
+                    app.editor.scroll,
+                    app.editor.typewriter_padding(),
+                    app.editor.cursor.offset
+                )
+            );
+        }
+        assert!(app.editor.typewriter_mode);
+        assert_eq!(app.editor.buffer.contents(), "甲句。乙句。\n");
     }
 }

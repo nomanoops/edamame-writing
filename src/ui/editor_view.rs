@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
@@ -313,29 +316,45 @@ impl<'a> StatefulWidget for EditorView<'a> {
                     // One `EffectiveRows` for the whole gutter: rebuilding it per row would
                     // re-allocate the revealed block's source on every visible line.
                     let effective = self.state.effective_rows(content_width);
-                    super::gutter::paint_gutter(
-                        buf,
-                        ga,
-                        scroll,
-                        line_count,
-                        |row, _w| self.state.source_line_at_visual_row_with(&effective, row),
-                        content_width,
-                        style,
-                    );
+                    let pad = self.state.typewriter_padding() as u16;
+                    if pad < ga.height {
+                        let shifted = Rect {
+                            y: ga.y + pad,
+                            height: ga.height - pad,
+                            ..ga
+                        };
+                        super::gutter::paint_gutter(
+                            buf,
+                            shifted,
+                            scroll,
+                            line_count,
+                            |row, _w| self.state.source_line_at_visual_row_with(&effective, row),
+                            content_width,
+                            style,
+                        );
+                    }
                 }
                 Mode::Raw => {
-                    super::gutter::paint_gutter(
-                        buf,
-                        ga,
-                        scroll,
-                        line_count,
-                        |row, w| {
-                            let (line, sub) = self.state.raw_line_at_visual_row(row, w);
-                            (sub == 0).then_some(line)
-                        },
-                        content_width,
-                        style,
-                    );
+                    let pad = self.state.typewriter_padding() as u16;
+                    if pad < ga.height {
+                        let shifted = Rect {
+                            y: ga.y + pad,
+                            height: ga.height - pad,
+                            ..ga
+                        };
+                        super::gutter::paint_gutter(
+                            buf,
+                            shifted,
+                            scroll,
+                            line_count,
+                            |row, w| {
+                                let (line, sub) = self.state.raw_line_at_visual_row(row, w);
+                                (sub == 0).then_some(line)
+                            },
+                            content_width,
+                            style,
+                        );
+                    }
                 }
                 // Diff mode: no per-line numbering.
                 Mode::Diff => {}
@@ -389,13 +408,29 @@ impl<'a> StatefulWidget for EditorView<'a> {
         state.scrollbar = if let Some(area) = scrollbar_area {
             // Recomputed at the post-clamp width so the thumb tracks the wrapped content the
             // user sees; the scroll is clamped so mouse overshoot can't push it past the track.
+            // In typewriter mode the track measures the virtual space that includes the centered
+            // top-padding band, so consuming padding moves the thumb with the view.
             let total_post = self
                 .state
                 .total_visual_rows_for_mode(doc_area.width as usize);
+            let (total_rows, position_rows) = if self.state.typewriter_active() {
+                (
+                    self.state.typewriter_scrollbar_total(
+                        doc_area.height as usize,
+                        doc_area.width as usize,
+                    ),
+                    self.state.typewriter_scrollbar_position(
+                        doc_area.height as usize,
+                        doc_area.width as usize,
+                    ),
+                )
+            } else {
+                (total_post, self.state.scroll)
+            };
             let visible = doc_area.height;
-            let total = u16::try_from(total_post).unwrap_or(u16::MAX);
+            let total = u16::try_from(total_rows).unwrap_or(u16::MAX);
             let max_scroll = total.saturating_sub(visible);
-            let position = u16::try_from(self.state.scroll)
+            let position = u16::try_from(position_rows)
                 .unwrap_or(u16::MAX)
                 .min(max_scroll);
             let metrics = ScrollbarMetrics {

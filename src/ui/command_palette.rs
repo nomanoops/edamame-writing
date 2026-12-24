@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Fuzzy-searchable command palette.  An empty query shows every action in named sections;
 //! typing collapses them into a flat [`SearchableList`] ranking.  UI-only: selecting a row
 //! yields an [`Action`] that the adapter dispatches through `edit_ops::apply`.
@@ -206,6 +209,10 @@ fn section_of(action: &Action) -> &'static str {
         | Action::ToggleVimMode
         | Action::ToggleLimitWidth
         | Action::ToggleDiffOnChange
+        | Action::ToggleTypewriter
+        | Action::FocusOff
+        | Action::FocusSentence
+        | Action::FocusParagraph
         | Action::ToggleDetails
         | Action::ToggleAllDetails => "View",
         Action::FollowLinkUnderCursor

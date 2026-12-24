@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Suspending the TUI to run `$VISUAL` / `$EDITOR` on a file, and the OS-handler fallback.
 //!
 //! [`App::run_external_editor`] owns the suspend/resume window; the entry points for
@@ -102,6 +105,7 @@ impl App {
                     Box::leak(Box::new(Theme::from_file(&theme_file, monochrome)));
                 self.theme = new_theme;
                 self.editor.set_theme(new_theme);
+                self.sync_terminal_theme();
                 // Everything else the editor reads out of `Config`, through the one site
                 // `App::new` and the document-swap path share, so no setting is silently
                 // deferred to the next launch.
@@ -259,6 +263,7 @@ impl App {
             }
             return ExternalEditorOutcome::SuspendFailed;
         }
+        self.theme_sync.after_restore();
 
         let status = std::process::Command::new(&editor).arg(path).status();
 
@@ -266,9 +271,15 @@ impl App {
         let mouse = self.capabilities.mouse;
         let kbd = self.capabilities.keyboard_enhancement;
         let restore_result = crate::terminal::re_enter(mouse, kbd);
-        if let Err(e) = restore_result {
-            tracing::error!(error = %e, "failed to re-enter TUI after editor");
-            self.notify(format!("Terminal restore failed: {e}"), ModalKind::Error);
+        match restore_result {
+            Ok(()) => {
+                self.theme_sync.resume();
+                self.sync_terminal_theme();
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "failed to re-enter TUI after editor");
+                self.notify(format!("Terminal restore failed: {e}"), ModalKind::Error);
+            }
         }
         // Some terminals acknowledge the re-enter sequences (kitty keyboard, mouse mode); keep
         // the read thread paused briefly so those bytes are drained rather than raced.

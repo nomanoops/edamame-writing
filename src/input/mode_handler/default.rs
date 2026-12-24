@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::{Action, KeyMap};
@@ -125,6 +128,10 @@ fn preview_safe_action(action: &Action) -> bool {
             | Action::ToggleVimMode
             | Action::ToggleLimitWidth
             | Action::ToggleDiffOnChange
+            | Action::ToggleTypewriter
+            | Action::FocusOff
+            | Action::FocusSentence
+            | Action::FocusParagraph
             // A view-state flip over every section; needs no cursor.
             | Action::ToggleAllDetails
             // The remaining three open a prompt or picker that changes nothing until submitted;

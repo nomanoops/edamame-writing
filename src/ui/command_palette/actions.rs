@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Static catalogue of the `Action`s the command palette exposes, plus their labels.
 
 use crate::config::Action;
@@ -38,6 +41,10 @@ pub(super) const ALL_ACTIONS: &[Action] = &[
     Action::ToggleVimMode,
     Action::ToggleLimitWidth,
     Action::ToggleDiffOnChange,
+    Action::ToggleTypewriter,
+    Action::FocusOff,
+    Action::FocusSentence,
+    Action::FocusParagraph,
     Action::InsertTable,
     Action::InsertImage,
     Action::InsertLink,
@@ -106,6 +113,10 @@ pub(super) fn label_for(action: &Action) -> Option<&'static str> {
         Action::ToggleVimMode => "Toggle Vim mode",
         Action::ToggleLimitWidth => "Toggle editor width limit",
         Action::ToggleDiffOnChange => "Toggle diff on external change",
+        Action::ToggleTypewriter => "Toggle typewriter mode",
+        Action::FocusOff => "Focus mode: Off",
+        Action::FocusSentence => "Focus mode: Current sentence",
+        Action::FocusParagraph => "Focus mode: Current paragraph",
         Action::InsertTable => "Insert table",
         Action::InsertImage => "Insert image",
         Action::InsertLink => "Insert link",

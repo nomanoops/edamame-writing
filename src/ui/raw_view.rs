@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use ratatui::{
     buffer::Buffer as TuiBuf,
     layout::Rect,
@@ -35,6 +38,7 @@ impl<'a> StatefulWidget for RawView<'a> {
             return;
         }
 
+        let focus = super::focus::Focus::new(self.state);
         let height = area.height as usize;
         view_state.scroll = self.state.scroll;
 
@@ -69,7 +73,7 @@ impl<'a> StatefulWidget for RawView<'a> {
         let rope_len_bytes = self.state.buffer.rope().len_bytes();
         let yank_flash = self.state.active_yank_flash();
 
-        let mut vis_row: usize = 0;
+        let mut vis_row: usize = self.state.typewriter_padding();
         let (mut buf_line, mut first_sub_row) = self
             .state
             .raw_line_at_visual_row(view_state.scroll, width.max(1));
@@ -167,10 +171,14 @@ impl<'a> StatefulWidget for RawView<'a> {
             let cursor_override =
                 (buf_line == cursor_line && cursor_visible).then_some((cursor_col, cursor_style));
             let display_line = raw_display_line(raw, line_sel_cols, &line_highlights, sel_style);
+            let focused = focus
+                .as_ref()
+                .map(|f| f.raw(&display_line, buf_line, 0, self.theme));
+            let display_line = focused.as_deref().unwrap_or(&display_line);
             // Flat wrap, never a hanging indent: the scroll cache and click mapping wrap at
             // indent 0, and an indent the source lacks would misread as raw text.
             let rows_used = render_raw_line_with_cursor(
-                &display_line,
+                display_line,
                 area,
                 buf,
                 vis_row as u16,
@@ -443,5 +451,48 @@ mod tests {
             })
             .collect();
         assert_eq!(row, "klmnopqrst");
+    }
+
+    #[test]
+    fn typewriter_renders_raw_top_padding_to_center_first_line() {
+        let theme = theme();
+        let mut state = EditorState::new(Buffer::from_str("hello\n"), theme);
+        state.mode = crate::editor::Mode::Raw;
+        state.set_typewriter_mode(true);
+        state.set_viewport_width(20);
+        state.recenter_cursor(10, 20);
+        let mut view_state = RawViewState::default();
+
+        let backend = TestBackend::new(20, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let view = RawView {
+                    visual_kind: None,
+                    state: &state,
+                    theme,
+                    cursor_style: theme.status_mode_raw,
+                };
+                StatefulWidget::render(view, frame.area(), frame.buffer_mut(), &mut view_state);
+            })
+            .unwrap();
+
+        let row_text = |y: u16| -> String {
+            (0..20u16)
+                .map(|x| {
+                    terminal
+                        .backend()
+                        .buffer()
+                        .cell((x, y))
+                        .map_or(' ', |c| c.symbol().chars().next().unwrap_or(' '))
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        assert_eq!(row_text(5), "hello");
+        for y in 0..5u16 {
+            assert_eq!(row_text(y), "", "row {y} must stay blank");
+        }
     }
 }

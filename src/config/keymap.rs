@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
@@ -177,6 +180,12 @@ pub enum Action {
     ToggleLimitWidth,
     /// Toggle `config.editor.diff_on_change` (hunk-by-hunk review vs. silent reload).
     ToggleDiffOnChange,
+    /// Toggle `config.editor.typewriter_mode` (keep the cursor vertically centered while editing).
+    ToggleTypewriter,
+    /// Set writing focus to off, sentence, or paragraph.
+    FocusOff,
+    FocusSentence,
+    FocusParagraph,
     /// Open the rows/columns modal that inserts a fresh GFM pipe table.  Requires the cursor
     /// on a blank line; the App-level handler flashes when that pre-flight fails.
     InsertTable,
@@ -338,6 +347,7 @@ action_variants! {
     ToggleTableButtons, InsertTable, InsertImage, InsertLink, PasteImage,
     ToggleBigH1, ToggleLineNumbers, ToggleBlinkCursor, ToggleAutosave,
     ToggleVisualLineNav, ToggleVimMode, ToggleLimitWidth, ToggleDiffOnChange,
+    ToggleTypewriter, FocusOff, FocusSentence, FocusParagraph,
     InsertFootnote, DeleteFootnote, RenumberFootnotes,
     FixListNumbering,
     GoToSection,

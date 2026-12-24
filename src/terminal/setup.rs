@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use std::io::Stdout;
 
 use anyhow::Result;
@@ -105,6 +108,7 @@ pub fn set_pointer_shape(shape: PointerShape) {
 /// Restore the terminal.  Must run before the process exits, even on error, or
 /// the terminal is left in raw mode.
 pub fn restore() -> Result<()> {
+    super::theme::restore_applied_colors();
     set_pointer_shape(PointerShape::Default);
     disable_mouse();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);

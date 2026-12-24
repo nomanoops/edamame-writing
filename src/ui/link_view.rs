@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Per-frame layout snapshots for clickable-link hit testing, analogous to `ui::table_view`
 //! and `ui::image_view`.
 //!
@@ -68,9 +71,10 @@ pub fn build_snapshots_cached(
     area: Rect,
     scroll: usize,
     snapshots: &mut Vec<LinkLayoutSnapshot>,
-    cache_key: &mut Option<(usize, Rect, u64)>,
+    cache_key: &mut Option<(usize, usize, Rect, u64)>,
 ) {
-    let key = (scroll, area, state.parsed_version);
+    let pad = state.typewriter_padding();
+    let key = (scroll, pad, area, state.parsed_version);
     if *cache_key == Some(key) {
         return;
     }
@@ -147,7 +151,8 @@ fn extract_block_links(
     let block_start_rows = state
         .parsed
         .visual_rows_before(rendered_range.start.min(total), width);
-    let mut y_cursor: isize = block_start_rows as isize - scroll as isize;
+    let mut y_cursor: isize =
+        state.typewriter_padding() as isize + block_start_rows as isize - scroll as isize;
 
     let mut line_positions: Vec<(usize, u16, u16)> = Vec::new(); // (line_idx, y_start, rows_used)
     for idx in rendered_range.start..rendered_range.end.min(total) {

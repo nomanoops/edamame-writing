@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Integration tests for the command palette and
 //! configuration overlays.
 //!
@@ -183,6 +186,8 @@ impl SettingsStateExt for SettingsState {
             "Autosave",
             "Big H1 headings",
             "Reflow paragraphs",
+            "Typewriter mode",
+            "Focus mode",
             "Blink cursor",
             "Check for updates",
             "Daily tips",
@@ -279,4 +284,24 @@ fn keybinds_overlay_rebind_round_trips_through_save() {
 
     let reloaded: KeyBindingOverrides = toml::from_str(&raw).unwrap();
     assert_eq!(reloaded.0.get("Save").map(String::as_str), Some("f9"));
+}
+
+#[test]
+fn focus_palette_choices_are_discoverable_and_unbound() {
+    let map = keymap();
+    let palette = build_palette_list(&map, false);
+    for (action, label) in [
+        (Action::FocusOff, "Focus mode: Off"),
+        (Action::FocusSentence, "Focus mode: Current sentence"),
+        (Action::FocusParagraph, "Focus mode: Current paragraph"),
+    ] {
+        let entry = palette
+            .items()
+            .iter()
+            .find(|entry| entry.action == action)
+            .unwrap();
+        assert_eq!(entry.label, label);
+        assert!(entry.chord.is_none());
+        assert!(map.first_key_for(&action).is_none());
+    }
 }

@@ -1,3 +1,5 @@
+<!-- This file was modified as part of the edamame-typewriter release preparation. Licensed under the Apache License, Version 2.0 (see LICENSE). -->
+
 # Terminal compatibility
 
 edamame runs in any terminal, but a handful of features are dependent on certain features not all terminals have. When one is missing, edamame adapts — it swaps in a theme built for 256 colors, keeps `[Image: …]` placeholders in place of pictures, and tells you which key chords won't work. The command palette (`Ctrl-P`) reaches every command regardless of mouse and key chord support.
@@ -39,6 +41,12 @@ Most of the 27 built-in themes pick 24-bit colors, which a 256-color terminal qu
 Most terminals advertise truecolor by setting `COLORTERM=truecolor` (or `24bit`). A few that don't are recognized by their own markers instead — kitty, WezTerm, iTerm2, Ghostty, and Windows Terminal. If yours supports it but edamame reports 256 colors, `COLORTERM` is usually what's missing — check whether it survives your shell startup, and see [tmux and multiplexers](#tmux-and-multiplexers) if you run one.
 
 See [themes.md](themes.md) for the theme list and how to write your own.
+
+### Ghostty default colors and IME preedit
+
+In Ghostty, IME preedit (composition) text is drawn with the terminal's default foreground and background rather than the cell styles underneath. When edamame is running directly in Ghostty (not through tmux or screen), it temporarily sets Ghostty's default colors (OSC 10/11) to the active theme's normal foreground and background so composition text matches the document, and updates them when you switch themes. Restoring the terminal on exit, panic, or suspension for an external editor resets Ghostty to its configured defaults (OSC 110/111); resuming the TUI applies the theme again. Other terminals are left untouched.
+
+**Warning for direct Ghostty sessions.** Running edamame can discard foreground and background overrides already set in that session, including when switching to a monochrome theme. Ghostty reports the active RGB values without indicating whether they came from an override. Setting those values again would make them fixed overrides that can outlast a system light or dark theme change. Ghostty 1.3.1 and earlier may also keep the colors from a reset when you later change the terminal theme. If edamame is forcibly killed before cleanup, its theme colors can remain active. Use a separate terminal session if you rely on existing color overrides.
 
 ## Images and diagrams
 

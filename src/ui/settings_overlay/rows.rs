@@ -1,8 +1,11 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! Static row table for the settings overlay.  Each row carries a label, an optional description,
 //! and a [`RowKind`] whose function pointers tell the overlay how to read, write, and cycle the
 //! underlying config field.  Adding a setting should only touch this file.
 
-use crate::config::sections::{DEFAULT_HANDLER, MAX_WIDTH_COLS_MIN, VIM_HANDLER};
+use crate::config::sections::{FocusMode, DEFAULT_HANDLER, MAX_WIDTH_COLS_MIN, VIM_HANDLER};
 use crate::config::{Config, FiguresEnabled, ImagesEnabled, RemoteImagePolicy};
 use crate::ui::controls;
 
@@ -28,6 +31,8 @@ pub(crate) const LABEL_SHOW_REMOTE_IMAGES: &str = "  Show remote images";
 pub(crate) const LABEL_AUTOSAVE: &str = "Autosave";
 pub(crate) const LABEL_LIMIT_WIDTH: &str = "Limit editor width";
 pub(crate) const LABEL_DIFF_ON_CHANGE: &str = "Diff when file changes";
+pub(crate) const LABEL_TYPEWRITER_MODE: &str = "Typewriter mode";
+pub(crate) const LABEL_FOCUS_MODE: &str = "Focus mode";
 pub(crate) const LABEL_TABLE_BUTTONS: &str = "Show table buttons";
 pub(crate) const LABEL_CHECK_UPDATES: &str = "Check for updates";
 pub(crate) const LABEL_DAILY_TIPS: &str = "Daily tips";
@@ -314,6 +319,51 @@ pub(super) fn build_rows() -> Vec<RowDef> {
                     }
                 }),
                 options: Some(controls::Control::Toggle),
+                disabled: None,
+            },
+        },
+        RowDef {
+            label: LABEL_TYPEWRITER_MODE,
+            description: Some(
+                "\nKeep the editing cursor vertically centered; mouse scrolling stays free",
+            ),
+            describe: None,
+            kind: RowKind {
+                focusable: true,
+                action: RowAction::Cycle,
+                read: |c, _| bool_label(c.editor.typewriter_mode).to_owned(),
+                write_string: no_write,
+                read_value: Some(|c| controls::ControlValue::Toggle(c.editor.typewriter_mode)),
+                write_value: Some(|c, v| {
+                    if let controls::ControlValue::Toggle(b) = v {
+                        c.editor.typewriter_mode = b;
+                    }
+                }),
+                options: Some(controls::Control::Toggle),
+                disabled: None,
+            },
+        },
+        RowDef {
+            label: LABEL_FOCUS_MODE,
+            description: Some("\nDim text outside the current sentence or paragraph while editing"),
+            describe: None,
+            kind: RowKind {
+                focusable: true,
+                action: RowAction::Cycle,
+                read: |c, _| c.editor.focus_mode.label().to_owned(),
+                write_string: no_write,
+                read_value: Some(|c| {
+                    controls::ControlValue::Choice(order_index(
+                        &FocusMode::ALL,
+                        c.editor.focus_mode,
+                    ))
+                }),
+                write_value: Some(|c, v| {
+                    if let controls::ControlValue::Choice(i) = v {
+                        c.editor.focus_mode = order_value(&FocusMode::ALL, i);
+                    }
+                }),
+                options: Some(controls::Control::Pill(FocusMode::LABELS)),
                 disabled: None,
             },
         },

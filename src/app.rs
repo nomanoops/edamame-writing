@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 pub mod modal;
 mod theme_fallback;
 
@@ -21,6 +24,7 @@ mod pointer;
 mod post_upgrade;
 mod search;
 mod section_jump;
+mod terminal_theme;
 mod tip_notice;
 mod tips;
 mod update_check;
@@ -48,7 +52,7 @@ use crate::config::{
 use crate::document::Buffer;
 use crate::editor::{mouse_ops, EditorState};
 use crate::input::{MouseDispatcher, VimState};
-use crate::terminal::{Capabilities, ColorDepth, PointerShape};
+use crate::terminal::{Capabilities, ColorDepth, PointerShape, ThemeSync};
 use crate::ui::{EditorViewState, HintChord};
 use crate::watcher::{FileWatcher, WatchedEvent};
 
@@ -153,6 +157,9 @@ pub struct App {
     /// Last pointer shape requested, so an unchanged shape doesn't write an OSC 22 escape on
     /// every mouse-move.
     last_pointer_shape: PointerShape,
+    /// Ghostty-only OSC 10/11 theme sync.  Disabled until `run` detects the live terminal, so
+    /// tests and other terminals never emit escapes.
+    theme_sync: ThemeSync,
     /// Set by `Yes` / `Always` on the remote-load prompt, so later loads don't re-prompt.
     /// Memory-only; `Always` also writes back to `config.images.remote_policy`.
     session_allow_remote: bool,
@@ -364,6 +371,8 @@ fn configure_new_editor(
     editor.set_big_h1(config.editor.big_h1);
     editor.set_syntax_highlighting(config.editor.syntax_highlighting);
     editor.set_reflow(config.editor.reflow);
+    editor.set_typewriter_mode(config.editor.typewriter_mode);
+    editor.focus_mode = config.editor.focus_mode;
     editor.set_math_preview(config.figures.math_preview);
     if !images_layout_on || !diagrams_layout_on {
         editor.refresh_parsed();
@@ -641,6 +650,7 @@ impl App {
             drag_target: None,
             scrollbar_hover: false,
             last_pointer_shape: PointerShape::Default,
+            theme_sync: ThemeSync::disabled(),
             session_allow_remote: false,
             session_remote_declined: false,
             resize_tx: None,
@@ -772,6 +782,9 @@ impl App {
     /// named calls into [`event_loop`], so the control flow is legible at a glance.
     pub fn run(&mut self, mut terminal: Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
         self.startup_pointer_hint();
+        self.theme_sync = ThemeSync::detect();
+        self.theme_sync.start();
+        self.sync_terminal_theme();
         // Here rather than in `App::new` because it writes to disk and the constructor must not.
         self.stamp_last_version_seen();
         let rx = self.spawn_event_threads();

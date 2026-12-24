@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 pub mod about;
 pub mod bottom_region;
 pub mod button_row;
@@ -12,6 +15,7 @@ pub mod dim;
 pub mod editor_view;
 pub mod export_modal;
 pub mod export_theme_modal;
+mod focus;
 pub mod gutter;
 pub mod image_view;
 pub mod insert_table_modal;

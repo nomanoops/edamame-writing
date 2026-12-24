@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 //! App-level search-and-replace flow: lifecycle, the in-flow action dispatcher (reached once
 //! `search_safe_action` has allowed the action), replace / replace-all, and the deferred
 //! post-replace advance timer (mirroring `diff_advance`). See `docs/dev/search-replace.md`.
@@ -722,5 +725,36 @@ mod tests {
         app.enter_diff_mode("alpha\nGAMMA\n".to_owned());
         assert!(app.editor.search.is_none());
         assert_eq!(app.editor.mode, crate::editor::Mode::Diff);
+    }
+
+    #[test]
+    fn keyboard_scroll_in_search_flow_with_typewriter_free_scrolls_without_recentering() {
+        let src: String = (0..40).map(|i| format!("line {i:02}\n")).collect();
+        let mut app = app_with_buffer(&src, 0);
+        app.editor.mode = crate::editor::Mode::Rendered;
+        app.editor.set_viewport_width(20);
+        app.editor.sync_reflow_for_mode();
+        app.editor.set_typewriter_mode(true);
+        app.editor.update_cursor_block();
+        app.editor.recenter_cursor(10, 20);
+        assert_eq!(app.editor.typewriter_top_padding, 5);
+        app.enter_search_flow("line".to_owned(), Some("row".to_owned()));
+        // `prepare_viewport` would have consumed the deferred match scroll by now.
+        app.editor.pending_focus_scroll = false;
+        let before = app.editor.typewriter_view_offset();
+
+        dispatch(&mut app, Action::ScrollDown);
+        assert!(
+            app.editor.typewriter_manual_scroll,
+            "search-flow scroll is a free scroll"
+        );
+        let after = app.editor.typewriter_view_offset();
+        assert_ne!(after, before, "the keyboard scroll must move the viewport");
+        app.editor.typewriter_sync(10, 20);
+        assert_eq!(
+            app.editor.typewriter_view_offset(),
+            after,
+            "the per-frame sync must not recenter a search-flow scroll"
+        );
     }
 }

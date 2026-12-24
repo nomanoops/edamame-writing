@@ -1,3 +1,6 @@
+// This file was modified as part of the edamame-typewriter release preparation.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -1670,5 +1673,24 @@ appearance = \"dark\"
         let out = save_merge(&config, &path).expect("merge ok");
         assert!(out.contains("mouse_scroll_lines = 1"));
         assert!(out.contains("# explicit"));
+    }
+    #[test]
+    fn focus_setting_round_trips_in_annotated_config() {
+        use super::super::sections::FocusMode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        assert_eq!(config.editor.focus_mode, FocusMode::Off);
+        std::fs::write(&path, "[editor]\n# Writing focus\ntypewriter_mode = true\n").unwrap();
+        config.editor.typewriter_mode = true;
+        for mode in [FocusMode::Sentence, FocusMode::Paragraph, FocusMode::Off] {
+            config.editor.focus_mode = mode;
+            let out = save_merge(&config, &path).unwrap();
+            assert!(out.contains("# Writing focus"));
+            assert!(out.contains("typewriter_mode = true"));
+            let loaded: Config = toml::from_str(&out).unwrap();
+            assert_eq!(loaded.editor.focus_mode, mode);
+            std::fs::write(&path, out).unwrap();
+        }
     }
 }
