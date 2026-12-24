@@ -8,7 +8,7 @@ The fork adds optional typewriter-style cursor positioning, sentence and paragra
 
 This fork is experimental. Back up important documents before using it. Automated tests reproduced inherited upstream mouse-position errors in certain scrolled, revealed paragraphs, potentially editing the wrong text. Separate test-harness scenarios also found that changing a table during an active drag can move the wrong row or apply stale column widths. These inherited issues are not fixed here; reliable manual reproduction has not been established. Verify selections and table changes, and use Undo if needed.
 
-The original upstream README follows below for attribution and context; its Homebrew, Cargo, installer, documentation, badges, and issue links refer to **upstream Edamame**, not this fork. In particular, those installation commands do not install this fork.
+The original upstream README follows below for attribution and context; its Homebrew, Cargo, installer, documentation, badges, and issue links refer to **upstream Edamame**, not this fork. In particular, those installation commands do not install this fork. Upstream release and crates.io publishing workflows are retained for context but are not used to publish this fork; this fork's GitHub Actions are disabled.
 
 ---
 
