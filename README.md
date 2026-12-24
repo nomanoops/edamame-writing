@@ -6,7 +6,9 @@ This is an independent, community-maintained fork of [mijowi/edamame](https://gi
 
 The fork adds optional typewriter-style cursor positioning, sentence and paragraph focus modes, and Ghostty IME theme-color synchronization. Focus and typewriter modes are available through the command palette (`Ctrl-P`). The update checker in this version still refers to upstream Edamame releases; an upstream update does not include these fork-specific changes. Ghostty color synchronization resets terminal colors to configured defaults on exit and may discard a prior session-specific color override; see [terminal compatibility](docs/terminal-compatibility.md#ghostty-default-colors-and-ime-preedit).
 
-This fork is experimental. Back up important documents before using it. The original upstream README follows below for attribution and context; its Homebrew, Cargo, installer, documentation, badges, and issue links refer to **upstream Edamame**, not this fork. In particular, those installation commands do not install this fork.
+This fork is experimental. Back up important documents before using it. Automated tests reproduced inherited upstream mouse-position errors in certain scrolled, revealed paragraphs, potentially editing the wrong text. Separate test-harness scenarios also found that changing a table during an active drag can move the wrong row or apply stale column widths. These inherited issues are not fixed here; reliable manual reproduction has not been established. Verify selections and table changes, and use Undo if needed.
+
+The original upstream README follows below for attribution and context; its Homebrew, Cargo, installer, documentation, badges, and issue links refer to **upstream Edamame**, not this fork. In particular, those installation commands do not install this fork.
 
 ---
 
