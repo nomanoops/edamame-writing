@@ -1,4 +1,4 @@
-//! Raw-source hit-testing for footnote references and definitions.
+//! Raw-source hit-testing for footnote references and definitions. Modified for edamame-typewriter; Apache-2.0 (see LICENSE).
 //!
 //! A raw scan of the enclosing line (no AST, mirroring [`super::links::link_at_offset`]),
 //! shared by keyboard follow and mouse click: `[^label]` → [`LinkTarget::Footnote`],

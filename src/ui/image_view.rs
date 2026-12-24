@@ -1,4 +1,4 @@
-//! Per-frame layout snapshot and post-render overlay for image blocks.
+//! Per-frame layout snapshot and post-render overlay for image blocks. Modified for edamame-typewriter; Apache-2.0 (see LICENSE).
 //!
 //! The renderer still emits plain lines for each `Block::ImageBlock` — an `[Image: alt]`
 //! placeholder plus NBSP padding — and this module adds two passes on top:

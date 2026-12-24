@@ -1,4 +1,4 @@
-use crate::document::wrap;
+use crate::document::wrap; // Modified as part of edamame-typewriter; Apache-2.0 (see LICENSE).
 use crate::document::{row_map, CellBand};
 use crate::editor::row_offset::{locate_block, rendered_sub_line_to_offset, source_text};
 use crate::editor::table_edit_ops;
