@@ -11,7 +11,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{Event, KeyEventKind, MouseEvent, MouseEventKind};
+use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Rect, Size};
 use ratatui::Terminal;
@@ -22,6 +22,7 @@ use crate::input::mode_handler::default::DefaultHandler;
 use crate::input::{vim_feed, VimOutcome, VimSubMode};
 use crate::terminal::PointerShape;
 use crate::ui::editor_view::layout_doc_with_scrollbar;
+use crate::ui::table_view::{TableHit, TableLayoutSnapshot};
 use crate::ui::text_input::PASTE_CHAR_CAP;
 use crate::ui::{position_for_click, position_for_drag, thumb_range, EditorView, ModalKind};
 use crate::watcher::{NotifyWatcher, WatchedEvent};
@@ -42,6 +43,73 @@ pub(super) struct DocDims {
     /// Rectangle used for mouse hit-testing; `x` is the centered offset when
     /// the max-width clamp is active.
     pub doc_area: Rect,
+}
+
+/// The document area the rendered view hands to `table_view`: the top typewriter padding is
+/// virtual space, so table snapshots start below it, exactly as `RenderedView::render` does.
+fn table_area_for(editor: &crate::editor::EditorState, area: Rect) -> Rect {
+    let pad = editor.typewriter_padding().min(area.height as usize) as u16;
+    Rect {
+        y: area.y + pad,
+        height: area.height - pad,
+        ..area
+    }
+}
+
+/// The cache key the current state and painted geometry would produce for table snapshots.
+fn current_table_snapshots_key(
+    editor: &crate::editor::EditorState,
+    area: Rect,
+    show_handles: bool,
+) -> (usize, Rect, u64, bool) {
+    (
+        editor.scroll,
+        table_area_for(editor, area),
+        editor.parsed_version,
+        show_handles,
+    )
+}
+
+fn table_snapshots_are_current(
+    editor: &crate::editor::EditorState,
+    view: &crate::ui::EditorViewState,
+    dims: &DocDims,
+    show_handles: bool,
+) -> bool {
+    editor.mode == Mode::Rendered
+        && view.rendered.table_snapshots_key
+            == Some(current_table_snapshots_key(
+                editor,
+                dims.doc_area,
+                show_handles,
+            ))
+}
+
+/// Whether a click at `mouse_event` lands on a table handle in the stale painted snapshots.
+/// `area` is the table area the snapshots were built for, so virtual typewriter padding is
+/// mapped through the geometry that actually painted them.
+fn stale_table_handle_hit(
+    snapshots: &[TableLayoutSnapshot],
+    area: Rect,
+    mouse_event: &MouseEvent,
+) -> bool {
+    if mouse_event.column < area.x
+        || mouse_event.column >= area.x.saturating_add(area.width)
+        || mouse_event.row < area.y
+        || mouse_event.row >= area.y.saturating_add(area.height)
+    {
+        return false;
+    }
+    let col = mouse_event.column - area.x;
+    let row = mouse_event.row - area.y;
+    snapshots.iter().any(|snap| match snap.hit_test(col, row) {
+        Some(TableHit::RowHandle { .. })
+        | Some(TableHit::ColumnHandle { .. })
+        | Some(TableHit::DeleteRowHandle { .. })
+        | Some(TableHit::DeleteColumnHandle { .. }) => true,
+        Some(TableHit::ColumnBorder { col_idx }) => col_idx > 0 && col_idx <= snap.col_count,
+        Some(TableHit::Cell { .. }) | None => false,
+    })
 }
 
 /// How long one warm compile may run before [`syntax_warm_wake`] stops polling it at frame
@@ -340,8 +408,9 @@ impl App {
         // `viewport_width`, hit-testing and wrap agree with the painted area.
         let line_count = if self.config.editor.show_line_numbers {
             match self.editor.mode {
-                Mode::Preview | Mode::Rendered => self.editor.parsed.line_count(),
-                Mode::Raw => self.editor.buffer.line_count(),
+                // Match `EditorView::render`: the gutter always numbers source lines, so its
+                // width follows the buffer count, not the expanded rendered-line count.
+                Mode::Preview | Mode::Rendered | Mode::Raw => self.editor.buffer.line_count(),
                 // Diff mode paints no gutter; zero keeps `viewport_width`
                 // matching what `DiffView` paints into.
                 Mode::Diff => 0,
@@ -945,6 +1014,16 @@ impl App {
         dragging
     }
 
+    /// Whether the painted table snapshots still match the current parse and geometry.
+    fn table_snapshots_current(&self, dims: &DocDims) -> bool {
+        table_snapshots_are_current(
+            &self.editor,
+            &self.view_state,
+            dims,
+            self.config.table.show_buttons,
+        )
+    }
+
     /// Handle a mouse event when no modal is open: pointer-shape feedback,
     /// hover-link tracking, and (for non-Moved events) dispatch through
     /// `MouseDispatcher` and `mouse_ops::apply`.
@@ -957,6 +1036,28 @@ impl App {
         }
         if !self.capabilities.mouse {
             return;
+        }
+
+        let snapshots_current = self.table_snapshots_current(dims);
+        if !snapshots_current
+            && self.editor.mode == Mode::Rendered
+            && mouse_event.kind == MouseEventKind::Down(MouseButton::Left)
+        {
+            let stale_hit = self
+                .view_state
+                .rendered
+                .table_snapshots_key
+                .is_some_and(|key| {
+                    stale_table_handle_hit(
+                        &self.view_state.rendered.table_snapshots,
+                        key.1,
+                        &mouse_event,
+                    )
+                });
+            if stale_hit {
+                self.needs_draw = true;
+                return;
+            }
         }
 
         // Runs before every other dispatch.  The pointer-shape feedback below
@@ -993,6 +1094,11 @@ impl App {
         // Records the hovered URL for the hint-line tooltip; sharing the
         // pointer-shape path tracks the hover live without an extra scan.
         self.refresh_hovered_link(&mouse_event, in_doc, dims);
+        let table_snapshots: &[TableLayoutSnapshot] = if snapshots_current {
+            &self.view_state.rendered.table_snapshots
+        } else {
+            &[]
+        };
         let desired = if in_doc {
             let rel_col = mouse_event.column - dims.doc_area.x;
             let rel_row = mouse_event.row - dims.doc_area.y;
@@ -1005,7 +1111,7 @@ impl App {
                     rel_col,
                     rel_row,
                     dims.doc_width,
-                    &self.view_state.rendered.table_snapshots,
+                    table_snapshots,
                 )
             {
                 PointerShape::Hand
@@ -1023,7 +1129,11 @@ impl App {
         }
 
         if let Some(mouse_action) = self.mouse.dispatch(mouse_event, dims.doc_area) {
-            let snapshots = self.view_state.rendered.table_snapshots.clone();
+            let snapshots = if snapshots_current {
+                self.view_state.rendered.table_snapshots.clone()
+            } else {
+                Vec::new()
+            };
             let scroll_before = self.editor.scroll;
             mouse_ops::apply(
                 &mut self.editor,
@@ -2381,9 +2491,8 @@ mod tests {
         assert_eq!(app.hovered_link.as_deref(), Some("https://example.com"));
     }
 
-    // Obsolete stale-snapshot safeguard: upstream passes persisted Rendered table snapshots to
-    // mouse dispatch in every mode; this asserted the removed Rendered-mode gate.
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    // Raw mode must not act on persisted Rendered table snapshots: only Rendered dispatch with
+    // current cache geometry may hit-test the table handles.
     #[test]
     fn mouse_regression_raw_click_on_previous_table_delete_handle() {
         use crate::{config::Action, editor::Mode};
@@ -2496,11 +2605,8 @@ mod tests {
         check_chinese_mouse_selection(false);
     }
 
-    // Obsolete stale-click safeguards: these five tests assert the removed stale-snapshot guard
-    // (ignoring a table handle click when the painted snapshots no longer match current state).
-    // Strict upstream v0.1.9 table behavior intentionally acts on the painted snapshot, including
-    // its known wrong-row deletion risk after an intervening edit; kept ignored as documentation.
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
+    // Stale-click safeguards: a table handle click is ignored when the painted snapshots no
+    // longer match the current parse/geometry, and works again after the repaint.
     #[test]
     fn stale_table_snapshots_after_inline_edit_delete_from_clicked_table() {
         use crate::{document::EditDelta, editor::Mode};
@@ -2565,7 +2671,6 @@ mod tests {
 
     /// A wrapped CJK row growing taller behaves the same: the old handle click is ignored until
     /// the repaint shows the new row heights, then the clicked row deletes normally.
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
     #[test]
     fn wrapped_cjk_row_growth_ignores_stale_delete_until_repaint() {
         use crate::{document::EditDelta, editor::Mode};
@@ -2626,7 +2731,6 @@ mod tests {
 
     /// An edit that keeps the same row heights still leaves a pending dirty parse, so the first
     /// click is ignored until repaint rather than risking a stale-geometry decision.
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
     #[test]
     fn no_wrap_edit_ignores_stale_delete_then_works_after_repaint() {
         use crate::{document::EditDelta, editor::Mode};
@@ -2683,7 +2787,6 @@ mod tests {
         );
     }
 
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
     #[test]
     fn stale_geometry_table_snapshot_cannot_delete_after_scroll_without_repaint() {
         use crate::editor::Mode;
@@ -2736,11 +2839,331 @@ mod tests {
         );
     }
 
+    /// With line numbers on, the gutter width follows the buffer line count, while the parsed
+    /// rendered line count can cross a digit boundary (a table expands into extra rendered
+    /// lines).  The snapshot freshness key must still match the freshly painted frame.
+    #[test]
+    fn fresh_line_number_table_handles_work_across_gutter_digit_boundary() {
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 5 | 6 |\n\ntail\n";
+
+        // A painted column-resize glyph resizes the fresh table.
+        let mut app = mouse_test_app(source, source.find('1').unwrap(), Mode::Rendered);
+        app.config.editor.show_line_numbers = true;
+        app.config.table.show_buttons = true;
+        app.config.table.warn_on_width_injection = false;
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert_eq!(app.editor.buffer.line_count(), 7);
+        assert!(
+            app.editor.parsed.line_count() >= 10,
+            "the rendered line count must cross the gutter's digit boundary"
+        );
+        let screen = terminal.backend().buffer();
+        let idx = screen
+            .content
+            .iter()
+            .position(|c| c.symbol() == "⇔")
+            .expect("a painted resize glyph");
+        let (x, y) = screen.pos_of(idx);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), x + 3, y), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), x + 3, y), &dims);
+        assert!(
+            app.editor.buffer.contents().contains("<!-- tui-columns:"),
+            "a fresh table must still be resizable with line numbers"
+        );
+
+        // A painted row-delete glyph deletes a row in the fresh table.
+        let mut app = mouse_test_app(source, source.find('1').unwrap(), Mode::Rendered);
+        app.config.editor.show_line_numbers = true;
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let screen = terminal.backend().buffer();
+        let cells: Vec<(u16, u16)> = screen
+            .content
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.symbol() == "✕")
+            .map(|(i, _)| screen.pos_of(i))
+            .collect();
+        let rightmost = cells
+            .iter()
+            .map(|&(x, _)| x)
+            .max()
+            .expect("painted delete glyphs");
+        let &(x, y) = cells
+            .iter()
+            .filter(|&&(x, _)| x == rightmost)
+            .min_by_key(|&&(_, y)| y)
+            .expect("a row-delete glyph");
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), x, y), &dims);
+        assert_ne!(
+            app.editor.buffer.contents(),
+            source,
+            "a fresh row-delete click must work with line numbers"
+        );
+    }
+
+    /// Under typewriter top padding, a stale painted row-delete handle must not delete a row
+    /// after an edit reflows the table; after the repaint the painted handle works.
+    #[test]
+    fn typewriter_stale_row_delete_click_is_ignored_until_repaint() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source =
+            "| h1 | h2 |\n|---|---|\n| aa | 1 |\n| bb | 2 |\n<!-- tui-columns: [3, 3] -->\n";
+        let mut app = mouse_test_app(source, source.find("bb").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 18)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert!(
+            app.editor.typewriter_padding() > 0,
+            "fixture must be padded"
+        );
+
+        let row_delete_cell = |terminal: &Terminal<TestBackend>| {
+            let screen = terminal.backend().buffer();
+            let cells: Vec<(u16, u16)> = screen
+                .content
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.symbol() == "✕")
+                .map(|(i, _)| screen.pos_of(i))
+                .collect();
+            let rightmost = cells
+                .iter()
+                .map(|&(x, _)| x)
+                .max()
+                .expect("painted delete glyphs");
+            cells
+                .into_iter()
+                .filter(|&(x, _)| x == rightmost)
+                .max_by_key(|&(_, y)| y)
+                .expect("a row-delete glyph")
+        };
+        let (x, y) = row_delete_cell(&terminal);
+        assert_eq!(terminal.backend().buffer()[(x, y)].symbol(), "✕");
+
+        // Grow row 1 so it wraps taller at the pinned 3-cell width; the old row 2 handle is
+        // still painted where the user sees it until the next frame.
+        let aa = source.find("| aa").unwrap() + 2;
+        app.editor.apply_delta(EditDelta {
+            offset: aa,
+            removed: "aa".into(),
+            inserted: "aa bb cc".into(),
+        });
+        let edited = source.replace("| aa | 1 |", "| aa bb cc | 1 |");
+        assert!(app.editor.parsed_dirty);
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "stale typewriter row-delete click must be ignored"
+        );
+        assert!(app.needs_draw, "the ignored click must request a repaint");
+
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let (x, y) = row_delete_cell(&terminal);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited.replace("| bb | 2 |\n", ""),
+            "after repaint the painted row-delete handle deletes the clicked row"
+        );
+    }
+
+    /// Under typewriter top padding, a stale painted column-delete handle must not delete a
+    /// column from the wrong table after another table's edit; after the repaint it works.
+    #[test]
+    fn typewriter_stale_column_delete_click_is_ignored_until_repaint() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 5 | 6 |\n\n| c | d |\n|---|---|\n| 3 | 4 |\n| 7 | 8 |\n";
+        let mut app = mouse_test_app(source, source.find('3').unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        app.editor.set_typewriter_mode(true);
+        app.editor.cursor_block_entered_at = None;
+        let mut terminal = Terminal::new(TestBackend::new(40, 32)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        assert!(
+            app.editor.typewriter_padding() > 0,
+            "fixture must be padded"
+        );
+
+        let column_delete_cell = |terminal: &Terminal<TestBackend>| {
+            let screen = terminal.backend().buffer();
+            let cells: Vec<(u16, u16)> = screen
+                .content
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.symbol() == "✕")
+                .map(|(i, _)| screen.pos_of(i))
+                .collect();
+            let bottom = cells
+                .iter()
+                .map(|&(_, y)| y)
+                .max()
+                .expect("painted delete glyphs");
+            cells
+                .into_iter()
+                .find(|&(_, y)| y == bottom)
+                .expect("a column-delete glyph")
+        };
+        let (x, y) = column_delete_cell(&terminal);
+        assert_eq!(terminal.backend().buffer()[(x, y)].symbol(), "✕");
+
+        // Edit the first table while the second table's painted handles are on screen.
+        let one = source.find('1').unwrap();
+        app.editor.apply_delta(EditDelta {
+            offset: one,
+            removed: "1".into(),
+            inserted: "111".into(),
+        });
+        let edited = source.replace("| 1 | 2 |", "| 111 | 2 |");
+        let cursor = source.find('3').unwrap() + 2;
+        app.editor.cursor.offset = cursor;
+        app.editor.update_cursor_block();
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        assert_eq!(
+            app.editor.buffer.contents(),
+            edited,
+            "stale typewriter column-delete click must be ignored"
+        );
+        assert!(app.needs_draw, "the ignored click must request a repaint");
+
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let (x, y) = column_delete_cell(&terminal);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        let after = app.editor.buffer.contents();
+        assert_ne!(
+            after, edited,
+            "after repaint the painted column-delete handle deletes a column"
+        );
+        assert!(
+            after.contains("| 111 | 2 |"),
+            "the first table must stay intact, got {after:?}"
+        );
+    }
+
+    #[test]
+    fn normal_column_resize_drag_commits_without_intervening_repaint() {
+        use crate::editor::Mode;
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| headerA | headerB |\n|-----|-----|\n| foo   | bar   |\n";
+        let mut app = mouse_test_app(source, source.find("foo").unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        app.config.table.warn_on_width_injection = false;
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let snap = &app.view_state.rendered.table_snapshots[0];
+        let x = snap.col_ranges[0].end + dims.doc_area.x;
+        let y = snap.header_row.unwrap() + dims.doc_area.y;
+
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Drag(Left), x + 3, y), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), x + 3, y), &dims);
+
+        assert!(
+            app.editor.buffer.contents().contains("<!-- tui-columns:"),
+            "a normal column resize still commits after its own live preview bumps the parse"
+        );
+        assert!(!app.editor.has_pending_column_widths());
+    }
+
+    #[test]
+    fn stale_column_delete_after_inline_edit_does_not_delete_other_table() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n| 5 | 6 |\n\n| c | d |\n|---|---|\n| 3 | 4 |\n| 7 | 8 |\n";
+        let mut app = mouse_test_app(source, source.find('3').unwrap(), Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 18)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+        let second = &app.view_state.rendered.table_snapshots[1];
+        let mid = |r: &std::ops::Range<u16>| r.start + (r.end - r.start) / 2;
+        let (x, y) = (
+            mid(&second.col_ranges[0]) + dims.doc_area.x,
+            second.bottom_border_row.unwrap() + dims.doc_area.y,
+        );
+
+        let one = source.find('1').unwrap();
+        app.editor.apply_delta(EditDelta {
+            offset: one,
+            removed: "1".into(),
+            inserted: "111".into(),
+        });
+        let cursor = source.find('3').unwrap() + 2;
+        app.editor.cursor.offset = cursor;
+        app.editor.update_cursor_block();
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), x, y), &dims);
+
+        assert_eq!(
+            app.editor.buffer.contents(),
+            source.replace("| 1 | 2 |", "| 111 | 2 |"),
+            "a stale column delete must not delete a column from another table"
+        );
+    }
+
+    #[test]
+    fn unrelated_click_still_moves_cursor_while_table_snapshots_are_stale() {
+        use crate::{document::EditDelta, editor::Mode};
+        use crossterm::event::MouseButton::Left;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let _isolation = crate::test_env::config_isolation();
+        let source = "alpha beta\n\n| a | b |\n|---|---|\n| 3 | 4 |\n";
+        let mut app = mouse_test_app(source, 0, Mode::Rendered);
+        app.config.table.show_buttons = true;
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let dims = draw_mouse_frame(&mut app, &mut terminal);
+
+        app.editor.apply_delta(EditDelta {
+            offset: 0,
+            removed: "alpha".into(),
+            inserted: "omega".into(),
+        });
+        assert!(app.editor.parsed_dirty);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Down(Left), 2, 0), &dims);
+        app.dispatch_mouse_event(mouse(MouseEventKind::Up(Left), 2, 0), &dims);
+
+        assert_eq!(
+            app.editor.buffer.contents(),
+            source.replace("alpha beta", "omega beta"),
+            "a non-table click must not be swallowed while snapshots are stale"
+        );
+        assert_eq!(
+            app.editor.cursor.offset, 2,
+            "the non-table click still places the cursor at the clicked character"
+        );
+    }
+
     /// A deferred edit can make a table row wrap taller while the previous frame still paints
     /// the old one-row geometry.  The old second-row delete handle must not be re-interpreted
     /// against the freshly parsed, taller geometry: ignore that click, repaint, then delete the
     /// row actually pointed at.
-    #[ignore = "obsolete stale-click safeguard removed: strict upstream v0.1.9 table behavior"]
     #[test]
     fn flushed_parse_row_height_change_ignores_stale_delete_until_repaint() {
         use crate::{document::EditDelta, editor::Mode};
